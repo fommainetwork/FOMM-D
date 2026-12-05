@@ -16,22 +16,33 @@ class AuthPrincipal:
     auth_type: str  # "jwt" | "api_key"
     scopes: set[str]
     api_key_project_id: str | None = None
+    api_key_expires_at: datetime | None = None
     jti: str | None = None
     token_exp: datetime | None = None
+
+    def _role_allowed_scopes(self) -> set[str]:
+        if self.user.role == "admin":
+            return {"media:read", "media:write", "media:delete", "media:share", "admin"}
+        if self.user.role == "editor":
+            return {"media:read", "media:write", "media:delete", "media:share"}
+        return {"media:read"}
 
     @property
     def is_admin(self) -> bool:
         if self.auth_type == "api_key":
-            return self.user.role == "admin" and "admin" in self.scopes
+            return (
+                self.user.role == "admin"
+                and "admin" in self.scopes
+                and self.api_key_project_id is None
+            )
         return self.user.role == "admin"
 
     def has_scope(self, scope: str) -> bool:
+        role_scopes = self._role_allowed_scopes()
+        if scope not in role_scopes:
+            return False
         if self.auth_type == "jwt":
-            if self.user.role == "admin":
-                return True
-            if self.user.role == "editor":
-                return scope in {"media:read", "media:write", "media:delete", "media:share"}
-            return scope == "media:read"
+            return True
         if "admin" in self.scopes and self.user.role == "admin":
             return True
         return scope in self.scopes
@@ -65,11 +76,15 @@ def get_current_principal(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key owner is inactive.")
         api_key.last_used_at = now
         db.commit()
+        key_exp = api_key.expires_at
+        if key_exp and key_exp.tzinfo is None:
+            key_exp = key_exp.replace(tzinfo=timezone.utc)
         return AuthPrincipal(
             user=user,
             auth_type="api_key",
             scopes=set(api_key.scopes or []),
             api_key_project_id=api_key.project_id,
+            api_key_expires_at=key_exp,
         )
 
     # 2. Bearer JWT auth (or ?access_token= for <img src> / <video src> browser elements)
@@ -122,7 +137,20 @@ def require_scope(principal: AuthPrincipal, scope: str) -> None:
 
 def get_accessible_project_ids(db: Session, principal: AuthPrincipal) -> list[str]:
     if principal.api_key_project_id:
-        return [principal.api_key_project_id]
+        project = db.query(Project.id).filter(Project.id == principal.api_key_project_id).first()
+        if not project:
+            return []
+        if principal.user.role == "admin" and "admin" in principal.scopes:
+            return [principal.api_key_project_id]
+        member = (
+            db.query(ProjectMember.project_id)
+            .filter(
+                ProjectMember.project_id == principal.api_key_project_id,
+                ProjectMember.user_id == principal.user.id,
+            )
+            .first()
+        )
+        return [principal.api_key_project_id] if member else []
     if principal.is_admin:
         return [row[0] for row in db.query(Project.id).all()]
     rows = db.query(ProjectMember.project_id).filter(ProjectMember.user_id == principal.user.id).all()
@@ -146,7 +174,12 @@ def ensure_project_access(
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
-    if principal.is_admin:
+    if principal.is_admin or (
+        principal.auth_type == "api_key"
+        and principal.user.role == "admin"
+        and "admin" in principal.scopes
+        and principal.api_key_project_id == project_id
+    ):
         return project
 
     member = (

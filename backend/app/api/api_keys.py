@@ -52,15 +52,44 @@ def create_api_key(
         raise HTTPException(status_code=400, detail=f"Invalid API key scopes: {', '.join(invalid)}")
     if "admin" in scopes and not principal.is_admin:
         raise HTTPException(status_code=403, detail="Only administrators can create keys with 'admin' scope.")
-    if payload.project_id:
-        ensure_project_access(db, principal, payload.project_id, write=False)
 
-    raw_key, prefix, key_hash = generate_api_key()
     expires_at = (
         datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days)
         if payload.expires_in_days
         else None
     )
+
+    if principal.auth_type == "api_key":
+        for s in scopes:
+            if not principal.has_scope(s):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"API key cannot mint a key with broader scope '{s}'.",
+                )
+        if principal.api_key_project_id is not None:
+            if payload.project_id != principal.api_key_project_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Project-scoped API keys can only create keys scoped to the same project.",
+                )
+        if principal.api_key_expires_at is not None:
+            if expires_at is None or expires_at > principal.api_key_expires_at:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Expiring API keys cannot create keys that outlive the parent key.",
+                )
+    else:
+        for s in scopes:
+            if not principal.has_scope(s):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Your role does not allow creating keys with scope '{s}'.",
+                )
+
+    if payload.project_id:
+        ensure_project_access(db, principal, payload.project_id, write=False)
+
+    raw_key, prefix, key_hash = generate_api_key()
     key = ApiKey(
         user_id=principal.user.id,
         project_id=payload.project_id,
