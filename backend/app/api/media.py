@@ -467,10 +467,13 @@ async def upload_media(
             thumb_key = generate_thumbnail_key(project.id, os.path.splitext(os.path.basename(storage_key))[0])
             await run_in_threadpool(storage.put_bytes, thumb_key, meta.thumbnail_bytes, "image/webp")
 
-        try:
+        committed = False
+
+        def _commit_media() -> MediaFile:
+            nonlocal committed
             with _QUOTA_LOCK:
-                check_storage_quotas(db, principal.user, project, total_size)
-                media = MediaFile(
+                check_storage_quotas(db, principal.user, project, total_size, lock=True)
+                m = MediaFile(
                     project_id=project.id,
                     folder_id=folder_id,
                     owner_id=principal.user.id,
@@ -489,15 +492,21 @@ async def upload_media(
                     custom_metadata={},
                     is_public=False,
                 )
-                db.add(media)
+                db.add(m)
                 db.commit()
-                db.refresh(media)
+                committed = True
+                return m
+
+        try:
+            media = await run_in_threadpool(_commit_media)
         except Exception:
-            db.rollback()
-            await run_in_threadpool(storage.delete_object, storage_key)
-            if thumb_key:
-                await run_in_threadpool(storage.delete_object, thumb_key)
+            if not committed:
+                db.rollback()
+                await run_in_threadpool(storage.delete_object, storage_key)
+                if thumb_key:
+                    await run_in_threadpool(storage.delete_object, thumb_key)
             raise
+        db.refresh(media)
     finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)

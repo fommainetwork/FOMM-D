@@ -198,9 +198,16 @@ def ensure_project_access(
 _QUOTA_LOCK = threading.Lock()
 
 
-def check_storage_quotas(db: Session, user: User, project: Project, incoming_bytes: int) -> None:
-    # Serialize concurrent quota checks on PostgreSQL via FOR UPDATE row locks
-    if db.bind is not None and db.bind.dialect.name == "postgresql":
+def check_storage_quotas(
+    db: Session,
+    user: User,
+    project: Project,
+    incoming_bytes: int,
+    *,
+    lock: bool = False,
+) -> None:
+    # Serialize concurrent quota checks on PostgreSQL via FOR UPDATE row locks only when requested
+    if lock and db.bind is not None and db.bind.dialect.name == "postgresql":
         db.query(User).filter(User.id == user.id).with_for_update().first()
         db.query(Project).filter(Project.id == project.id).with_for_update().first()
 
