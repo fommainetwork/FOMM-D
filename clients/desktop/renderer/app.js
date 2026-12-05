@@ -36,10 +36,9 @@ function updateViews() {
 async function apiJson(path, init = {}) {
   const headers = { ...(init.headers || {}) };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  const url = `${serverUrl.replace(/\/$/, "")}${path}`;
   if (window.fommDesktop && window.fommDesktop.apiRequest) {
     const res = await window.fommDesktop.apiRequest({
-      url,
+      apiPath: path,
       method: init.method || "GET",
       headers,
       body: init.body,
@@ -48,6 +47,7 @@ async function apiJson(path, init = {}) {
     if (!res.ok) throw new Error(res.data?.error?.message || res.data?.detail || `HTTP ${res.status}`);
     return res.data;
   }
+  const url = `${serverUrl.replace(/\/$/, "")}${path}`;
   const res = await fetch(url, { ...init, headers });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
@@ -72,33 +72,49 @@ async function loadMedia() {
 
 function renderGrid(items) {
   const grid = $("mediaGrid");
+  grid.replaceChildren();
   if (!items.length) {
-    grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:#64748b;">No media files found.</div>`;
+    const empty = document.createElement("div");
+    empty.className = "card";
+    empty.style.gridColumn = "1/-1";
+    empty.style.textAlign = "center";
+    empty.style.color = "#64748b";
+    empty.textContent = "No media files found.";
+    grid.appendChild(empty);
     return;
   }
   const base = serverUrl.replace(/\/$/, "");
-  grid.innerHTML = items
-    .map((m) => {
-      const thumb = m.thumbnail_url
-        ? `<img src="${base}${m.thumbnail_url}?access_token=${encodeURIComponent(accessToken)}" alt="${m.filename}" />`
-        : `<div class="placeholder">${m.extension.replace(".", "").toUpperCase()}</div>`;
-      return `
-        <div class="media-card" data-id="${m.id}">
-          ${thumb}
-          <div class="meta">
-            <div class="name">${m.filename}</div>
-            <div class="sub">${(m.size_bytes / 1024).toFixed(1)} KB &middot; ${m.media_kind}</div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
+  items.forEach((m) => {
+    const card = document.createElement("div");
+    card.className = "media-card";
+    card.dataset.id = m.id;
 
-  grid.querySelectorAll(".media-card").forEach((el) => {
-    el.addEventListener("click", () => {
-      const item = items.find((x) => x.id === el.dataset.id);
-      if (item) openPreview(item);
-    });
+    if (m.thumbnail_url && String(m.thumbnail_url).startsWith("/api/v1/")) {
+      const img = document.createElement("img");
+      img.src = `${base}${m.thumbnail_url}?access_token=${encodeURIComponent(accessToken)}`;
+      img.alt = m.filename || "";
+      card.appendChild(img);
+    } else {
+      const ph = document.createElement("div");
+      ph.className = "placeholder";
+      ph.textContent = String(m.extension || "").replace(".", "").toUpperCase() || "FILE";
+      card.appendChild(ph);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const nameEl = document.createElement("div");
+    nameEl.className = "name";
+    nameEl.textContent = m.filename || "";
+    const subEl = document.createElement("div");
+    subEl.className = "sub";
+    subEl.textContent = `${(Number(m.size_bytes || 0) / 1024).toFixed(1)} KB \u00b7 ${m.media_kind || ""}`;
+    meta.appendChild(nameEl);
+    meta.appendChild(subEl);
+    card.appendChild(meta);
+
+    card.addEventListener("click", () => openPreview(m));
+    grid.appendChild(card);
   });
 }
 
@@ -108,22 +124,48 @@ function openPreview(item) {
   const stream = `${base}${item.stream_url}?access_token=${encodeURIComponent(accessToken)}`;
   $("previewTitle").textContent = item.filename;
   $("previewInfo").textContent = `${item.content_type} • ${item.size_bytes} bytes • ${item.is_public ? "Public" : "Private"}`;
+  const container = $("previewMedia");
+  container.replaceChildren();
   if (item.media_kind === "image") {
-    $("previewMedia").innerHTML = `<img src="${stream}" alt="${item.filename}" />`;
+    const img = document.createElement("img");
+    img.src = stream;
+    img.alt = item.filename || "";
+    container.appendChild(img);
   } else if (item.media_kind === "video") {
-    $("previewMedia").innerHTML = `<video src="${stream}" controls></video>`;
+    const vid = document.createElement("video");
+    vid.src = stream;
+    vid.controls = true;
+    container.appendChild(vid);
   } else if (item.media_kind === "audio") {
-    $("previewMedia").innerHTML = `<audio src="${stream}" controls style="width:100%"></audio>`;
+    const aud = document.createElement("audio");
+    aud.src = stream;
+    aud.controls = true;
+    aud.style.width = "100%";
+    container.appendChild(aud);
   } else {
-    $("previewMedia").innerHTML = `<div style="padding:20px;background:#f8fafc;border-radius:10px;text-align:center;">Preview not available for ${item.extension}</div>`;
+    const box = document.createElement("div");
+    box.style.padding = "20px";
+    box.style.background = "#f8fafc";
+    box.style.borderRadius = "10px";
+    box.style.textAlign = "center";
+    box.textContent = `Preview not available for ${item.extension || ""}`;
+    container.appendChild(box);
   }
   $("previewModal").classList.remove("hidden");
 }
 
 $("btnSettings").addEventListener("click", () => $("settingsView").classList.toggle("hidden"));
-$("btnSaveServer").addEventListener("click", () => {
+$("btnSaveServer").addEventListener("click", async () => {
   const val = $("serverUrlInput").value.trim().replace(/\/$/, "");
   if (!val) return;
+  try {
+    if (window.fommDesktop && window.fommDesktop.setServerUrl) {
+      await window.fommDesktop.setServerUrl(val);
+    }
+  } catch (err) {
+    showError(err.message || "Invalid server URL.");
+    return;
+  }
   if (val !== serverUrl) {
     accessToken = "";
     currentUser = null;
@@ -175,7 +217,7 @@ $("uploadInput").addEventListener("change", async (e) => {
       if (window.fommDesktop && window.fommDesktop.apiUpload) {
         const buf = new Uint8Array(await file.arrayBuffer());
         const res = await window.fommDesktop.apiUpload({
-          url: `${serverUrl.replace(/\/$/, "")}/api/v1/media/upload`,
+          apiPath: "/api/v1/media/upload",
           headers: authHeaders(),
           filename: file.name,
           mimeType: file.type || "application/octet-stream",
@@ -203,7 +245,7 @@ $("btnDownloadPreview").addEventListener("click", async () => {
   const base = serverUrl.replace(/\/$/, "");
   if (window.fommDesktop && window.fommDesktop.apiDownload) {
     const result = await window.fommDesktop.apiDownload({
-      url: `${base}${selectedItem.download_url}`,
+      apiPath: selectedItem.download_url,
       headers: authHeaders(),
       filename: selectedItem.filename,
     });
@@ -218,4 +260,9 @@ $("btnDownloadPreview").addEventListener("click", async () => {
 });
 
 updateViews();
-if (accessToken) loadMedia();
+(async () => {
+  if (window.fommDesktop && window.fommDesktop.setServerUrl) {
+    await window.fommDesktop.setServerUrl(serverUrl).catch(() => {});
+  }
+  if (accessToken) loadMedia();
+})();
