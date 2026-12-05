@@ -1,10 +1,12 @@
 from functools import lru_cache
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    fomm_env: str = "development"
     app_name: str = "FOMM-D Media Storage BaaS"
     app_version: str = "1.0.0"
 
@@ -43,6 +45,20 @@ class Settings(BaseSettings):
     wg_allowed_ips: str = "10.66.66.0/24"
     wg_dns: str = "10.66.66.1"
     wg_config_dir: str = "/var/lib/fomm/wireguard"
+
+    @model_validator(mode="after")
+    def _validate_secrets(self) -> "Settings":
+        for field_name in ("fomm_jwt_secret", "fomm_share_signing_secret"):
+            val = getattr(self, field_name, "") or ""
+            if "change_me" in val.lower() or len(val.strip()) < 32:
+                raise ValueError(
+                    f"{field_name.upper()} must be replaced with a random secret of at least 32 characters."
+                )
+            if self.fomm_env.lower() == "production" and val.startswith("dev-insecure-"):
+                raise ValueError(
+                    f"{field_name.upper()} cannot use the development default in production."
+                )
+        return self
 
     @property
     def cors_origins_list(self) -> list[str]:

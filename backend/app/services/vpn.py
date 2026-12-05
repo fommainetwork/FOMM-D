@@ -78,6 +78,20 @@ def sync_server_wg_config(db: Session) -> str:
         "ListenPort = 51820",
         f"PrivateKey = {priv_key}",
         "SaveConfig = false",
+        (
+            f"PostUp = API_IP=$(getent ahostsv4 api | awk 'NR==1{{print $1}}'); "
+            f"iptables -t nat -A PREROUTING -i %i -d {settings.wg_server_ip} -p tcp --dport 8000 -j DNAT --to-destination $API_IP:8000; "
+            f"iptables -t nat -A POSTROUTING -d $API_IP -p tcp --dport 8000 -j MASQUERADE; "
+            f"iptables -A FORWARD -i %i -d $API_IP -p tcp --dport 8000 -j ACCEPT; "
+            f"iptables -A FORWARD -o %i -s $API_IP -p tcp --sport 8000 -m state --state ESTABLISHED,RELATED -j ACCEPT"
+        ),
+        (
+            f"PostDown = API_IP=$(getent ahostsv4 api | awk 'NR==1{{print $1}}'); "
+            f"iptables -t nat -D PREROUTING -i %i -d {settings.wg_server_ip} -p tcp --dport 8000 -j DNAT --to-destination $API_IP:8000 || true; "
+            f"iptables -t nat -D POSTROUTING -d $API_IP -p tcp --dport 8000 -j MASQUERADE || true; "
+            f"iptables -D FORWARD -i %i -d $API_IP -p tcp --dport 8000 -j ACCEPT || true; "
+            f"iptables -D FORWARD -o %i -s $API_IP -p tcp --sport 8000 -m state --state ESTABLISHED,RELATED -j ACCEPT || true"
+        ),
         "",
     ]
     for peer in active_peers:
