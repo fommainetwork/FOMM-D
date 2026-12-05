@@ -13,6 +13,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.api.deps import (
     AuthPrincipal,
+    _QUOTA_LOCK,
     check_storage_quotas,
     ensure_project_access,
     get_accessible_project_ids,
@@ -438,34 +439,42 @@ async def upload_media(
 
         parsed_tags = [t.strip().lower() for t in (tags or "").split(",") if t.strip()][:20]
 
-        media = MediaFile(
-            project_id=project.id,
-            folder_id=folder_id,
-            owner_id=principal.user.id,
-            filename=safe_name,
-            extension=ext,
-            content_type=content_type,
-            media_kind=media_kind,
-            size_bytes=total_size,
-            checksum_sha256=hasher.hexdigest(),
-            storage_key=storage_key,
-            width=meta.width if meta else None,
-            height=meta.height if meta else None,
-            duration_seconds=meta.duration_seconds if meta else None,
-            tags=parsed_tags,
-            custom_metadata={},
-            is_public=False,
-        )
-        db.add(media)
-        db.flush()
-
+        thumb_key: str | None = None
         if meta and meta.thumbnail_bytes:
-            thumb_key = generate_thumbnail_key(project.id, media.id)
+            thumb_key = generate_thumbnail_key(project.id, os.path.splitext(os.path.basename(storage_key))[0])
             await run_in_threadpool(storage.put_bytes, thumb_key, meta.thumbnail_bytes, "image/webp")
-            media.thumbnail_key = thumb_key
 
-        db.commit()
-        db.refresh(media)
+        try:
+            with _QUOTA_LOCK:
+                check_storage_quotas(db, principal.user, project, total_size)
+                media = MediaFile(
+                    project_id=project.id,
+                    folder_id=folder_id,
+                    owner_id=principal.user.id,
+                    filename=safe_name,
+                    extension=ext,
+                    content_type=content_type,
+                    media_kind=media_kind,
+                    size_bytes=total_size,
+                    checksum_sha256=hasher.hexdigest(),
+                    storage_key=storage_key,
+                    thumbnail_key=thumb_key,
+                    width=meta.width if meta else None,
+                    height=meta.height if meta else None,
+                    duration_seconds=meta.duration_seconds if meta else None,
+                    tags=parsed_tags,
+                    custom_metadata={},
+                    is_public=False,
+                )
+                db.add(media)
+                db.commit()
+                db.refresh(media)
+        except Exception:
+            db.rollback()
+            await run_in_threadpool(storage.delete_object, storage_key)
+            if thumb_key:
+                await run_in_threadpool(storage.delete_object, thumb_key)
+            raise
     finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)

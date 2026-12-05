@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import threading
 
 from fastapi import Depends, Header, HTTPException, Query, status
 from sqlalchemy import func
@@ -194,7 +195,15 @@ def ensure_project_access(
     return project
 
 
+_QUOTA_LOCK = threading.Lock()
+
+
 def check_storage_quotas(db: Session, user: User, project: Project, incoming_bytes: int) -> None:
+    # Serialize concurrent quota checks on PostgreSQL via FOR UPDATE row locks
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        db.query(User).filter(User.id == user.id).with_for_update().first()
+        db.query(Project).filter(Project.id == project.id).with_for_update().first()
+
     user_used = (
         db.query(func.coalesce(func.sum(MediaFile.size_bytes), 0))
         .filter(MediaFile.owner_id == user.id)
