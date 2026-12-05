@@ -331,7 +331,30 @@ def list_media(
     )
 
 
-@router.post("/media/upload", response_model=MediaFileResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/media/upload",
+    response_model=MediaFileResponse,
+    status_code=status.HTTP_201_CREATED,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file"],
+                        "properties": {
+                            "file": {"type": "string", "format": "binary"},
+                            "project_id": {"type": "string"},
+                            "folder_id": {"type": "string"},
+                            "tags": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
 async def upload_media(
     request: Request,
     principal: AuthPrincipal = Depends(get_current_principal),
