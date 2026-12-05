@@ -663,18 +663,17 @@ def complete_multipart_upload(
             detail=f"File exceeds maximum allowed upload size of {settings.fomm_max_upload_bytes} bytes.",
         )
     owner = db.query(User).filter(User.id == session_obj.owner_id).first() or principal.user
-    check_storage_quotas(db, owner, project, actual_size)
-
     storage = get_storage_service()
     s3_parts = [{"PartNumber": p["PartNumber"], "ETag": p["ETag"]} for p in session_obj.parts]
-    storage.complete_multipart_upload(session_obj.storage_key, session_obj.s3_upload_id, s3_parts)
-
     media_kind = classify_media_kind(session_obj.content_type, session_obj.extension)
 
+    completed_in_s3 = False
     committed = False
     try:
         with _QUOTA_LOCK:
             check_storage_quotas(db, owner, project, actual_size, lock=True)
+            storage.complete_multipart_upload(session_obj.storage_key, session_obj.s3_upload_id, s3_parts)
+            completed_in_s3 = True
             media = MediaFile(
                 project_id=session_obj.project_id,
                 folder_id=session_obj.folder_id,
@@ -696,7 +695,8 @@ def complete_multipart_upload(
     except Exception:
         if not committed:
             db.rollback()
-            storage.delete_object(session_obj.storage_key)
+            if completed_in_s3:
+                storage.delete_object(session_obj.storage_key)
         raise
     db.refresh(media)
 
