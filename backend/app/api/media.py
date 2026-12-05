@@ -662,7 +662,8 @@ def complete_multipart_upload(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f"File exceeds maximum allowed upload size of {settings.fomm_max_upload_bytes} bytes.",
         )
-    check_storage_quotas(db, principal.user, project, actual_size)
+    owner = db.query(User).filter(User.id == session_obj.owner_id).first() or principal.user
+    check_storage_quotas(db, owner, project, actual_size)
 
     storage = get_storage_service()
     s3_parts = [{"PartNumber": p["PartNumber"], "ETag": p["ETag"]} for p in session_obj.parts]
@@ -670,23 +671,33 @@ def complete_multipart_upload(
 
     media_kind = classify_media_kind(session_obj.content_type, session_obj.extension)
 
-    media = MediaFile(
-        project_id=session_obj.project_id,
-        folder_id=session_obj.folder_id,
-        owner_id=session_obj.owner_id,
-        filename=session_obj.filename,
-        extension=session_obj.extension,
-        content_type=session_obj.content_type,
-        media_kind=media_kind,
-        size_bytes=actual_size,
-        storage_key=session_obj.storage_key,
-        tags=list(session_obj.tags or []),
-        custom_metadata={},
-        is_public=False,
-    )
-    session_obj.status = "completed"
-    db.add(media)
-    db.commit()
+    committed = False
+    try:
+        with _QUOTA_LOCK:
+            check_storage_quotas(db, owner, project, actual_size, lock=True)
+            media = MediaFile(
+                project_id=session_obj.project_id,
+                folder_id=session_obj.folder_id,
+                owner_id=session_obj.owner_id,
+                filename=session_obj.filename,
+                extension=session_obj.extension,
+                content_type=session_obj.content_type,
+                media_kind=media_kind,
+                size_bytes=actual_size,
+                storage_key=session_obj.storage_key,
+                tags=list(session_obj.tags or []),
+                custom_metadata={},
+                is_public=False,
+            )
+            session_obj.status = "completed"
+            db.add(media)
+            db.commit()
+            committed = True
+    except Exception:
+        if not committed:
+            db.rollback()
+            storage.delete_object(session_obj.storage_key)
+        raise
     db.refresh(media)
 
     record_audit(
