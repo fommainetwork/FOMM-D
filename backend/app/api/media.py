@@ -6,7 +6,7 @@ from typing import Iterator
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import func
+from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -118,19 +118,31 @@ def _stream_s3_body(body, chunk_size: int = 256 * 1024) -> Iterator[bytes]:
         body.close()
 
 
+_ACTIVE_CONTENT_TYPES = {"image/svg+xml", "text/html", "application/xhtml+xml", "application/javascript", "text/javascript"}
+
+
 def _serve_s3_media(
     media: MediaFile,
     range_header: str | None,
     as_attachment: bool,
+    *,
+    cache_control: str = "private, no-cache",
 ) -> StreamingResponse:
     storage = get_storage_service()
     s3_range: str | None = None
     status_code = 200
+    is_active_content = (
+        media.content_type.lower() in _ACTIVE_CONTENT_TYPES
+        or media.extension.lower() in {".svg", ".html", ".htm", ".xhtml"}
+    )
     headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=60" if not media.is_public else "public, max-age=300",
+        "Cache-Control": cache_control,
+        "X-Content-Type-Options": "nosniff",
     }
-    disposition = "attachment" if as_attachment else "inline"
+    if is_active_content:
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    disposition = "attachment" if (as_attachment or is_active_content) else "inline"
     headers["Content-Disposition"] = f'{disposition}; filename="{media.filename}"'
 
     if range_header and range_header.startswith("bytes="):
@@ -874,7 +886,7 @@ def get_public_media(
         raise HTTPException(status_code=404, detail="Public media file not found.")
     media.download_count += 1
     db.commit()
-    return _serve_s3_media(media, range_header, as_attachment=False)
+    return _serve_s3_media(media, range_header, as_attachment=False, cache_control="no-cache")
 
 
 @router.get("/share/{token}")
@@ -891,14 +903,28 @@ def access_share_link(
     exp = link.expires_at if link.expires_at.tzinfo else link.expires_at.replace(tzinfo=timezone.utc)
     if exp < now:
         raise HTTPException(status_code=410, detail="Share link has expired.")
-    if link.max_downloads is not None and link.download_count >= link.max_downloads:
-        raise HTTPException(status_code=410, detail="Share link download limit reached.")
 
     media = db.query(MediaFile).filter(MediaFile.id == link.media_id).first()
     if not media:
         raise HTTPException(status_code=404, detail="Shared media file no longer exists.")
 
-    link.download_count += 1
-    media.download_count += 1
+    res = db.execute(
+        update(ShareLink)
+        .where(
+            ShareLink.id == link.id,
+            ShareLink.is_revoked.is_(False),
+            or_(ShareLink.max_downloads.is_(None), ShareLink.download_count < ShareLink.max_downloads),
+        )
+        .values(download_count=ShareLink.download_count + 1)
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=410, detail="Share link download limit reached.")
+
+    db.execute(
+        update(MediaFile)
+        .where(MediaFile.id == media.id)
+        .values(download_count=MediaFile.download_count + 1)
+    )
     db.commit()
-    return _serve_s3_media(media, range_header, as_attachment=False)
+    return _serve_s3_media(media, range_header, as_attachment=False, cache_control="no-store")
