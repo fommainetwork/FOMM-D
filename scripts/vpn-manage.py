@@ -71,12 +71,14 @@ def main() -> None:
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in args.device_name)
         conf_path = out / f"{safe}.conf"
         qr_path = out / f"{safe}-qr.svg"
-        conf_path.write_text(created["client_config"])
-        os.chmod(conf_path, 0o600)
-        qr_path.write_text(created["qr_svg"])
+        for target, content in ((conf_path, created["client_config"]), (qr_path, created["qr_svg"])):
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            os.chmod(target, 0o600)
         print(f"Created VPN peer {created['id']} ({created['assigned_ip']})")
         print(f"  Config : {conf_path} (mode 0600 — private key will NOT be shown again)")
-        print(f"  QR Code: {qr_path}")
+        print(f"  QR Code: {qr_path} (mode 0600)")
     elif args.cmd == "revoke":
         api_call("DELETE", f"/api/v1/vpn/peers/{args.peer_id}")
         print(f"Revoked peer {args.peer_id}")

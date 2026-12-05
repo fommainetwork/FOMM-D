@@ -38,6 +38,8 @@ IMAGES=(
   "chrislusf/seaweedfs:latest"
   "saltcorn/saltcorn:latest"
   "caddy:2-alpine"
+  "lscr.io/linuxserver/wireguard:latest"
+  "alpine:3.20"
 )
 
 echo "[2/4] Pulling required open-source runtime images..."
