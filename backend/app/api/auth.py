@@ -1,8 +1,10 @@
+import hmac
 import re
+import threading
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import AuthPrincipal, get_current_principal
@@ -20,6 +22,7 @@ from app.schemas.schemas import (
 from app.services.audit import record_audit
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
+_SETUP_LOCK = threading.Lock()
 
 
 def _user_summary(db: Session, user: User) -> UserSummary:
@@ -54,41 +57,57 @@ def setup_status(db: Session = Depends(get_db)):
 
 
 @router.post("/setup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def initial_setup(payload: InitialSetupRequest, request: Request, db: Session = Depends(get_db)):
-    user_count = db.query(func.count(User.id)).scalar() or 0
-    if user_count > 0:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Initial administrator setup has already been completed.",
-        )
-
+def initial_setup(
+    payload: InitialSetupRequest,
+    request: Request,
+    x_setup_token: str | None = Header(default=None, alias="X-Setup-Token"),
+    db: Session = Depends(get_db),
+):
     settings = get_settings()
-    admin = User(
-        email=payload.email.lower().strip(),
-        full_name=payload.full_name.strip(),
-        password_hash=hash_password(payload.password),
-        role="admin",
-        is_active=True,
-        quota_bytes=settings.fomm_default_user_quota_bytes,
-        last_login_at=datetime.now(timezone.utc),
-    )
-    db.add(admin)
-    db.flush()
+    if settings.fomm_setup_token:
+        if not x_setup_token or not hmac.compare_digest(x_setup_token, settings.fomm_setup_token):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Valid X-Setup-Token header is required for initial administrator setup.",
+            )
 
-    slug_base = re.sub(r"[^a-z0-9]+", "-", payload.default_project_name.lower()).strip("-") or "default"
-    project = Project(
-        name=payload.default_project_name.strip(),
-        slug=slug_base,
-        description="Default media storage project created during initial setup.",
-        quota_bytes=settings.fomm_default_project_quota_bytes,
-        created_by=admin.id,
-    )
-    db.add(project)
-    db.flush()
+    with _SETUP_LOCK:
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(72839104)"))
 
-    db.add(ProjectMember(project_id=project.id, user_id=admin.id, role="owner"))
-    db.commit()
-    db.refresh(admin)
+        user_count = db.query(func.count(User.id)).scalar() or 0
+        if user_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Initial administrator setup has already been completed.",
+            )
+
+        admin = User(
+            email=payload.email.lower().strip(),
+            full_name=payload.full_name.strip(),
+            password_hash=hash_password(payload.password),
+            role="admin",
+            is_active=True,
+            quota_bytes=settings.fomm_default_user_quota_bytes,
+            last_login_at=datetime.now(timezone.utc),
+        )
+        db.add(admin)
+        db.flush()
+
+        slug_base = re.sub(r"[^a-z0-9]+", "-", payload.default_project_name.lower()).strip("-") or "default"
+        project = Project(
+            name=payload.default_project_name.strip(),
+            slug=slug_base,
+            description="Default media storage project created during initial setup.",
+            quota_bytes=settings.fomm_default_project_quota_bytes,
+            created_by=admin.id,
+        )
+        db.add(project)
+        db.flush()
+
+        db.add(ProjectMember(project_id=project.id, user_id=admin.id, role="owner"))
+        db.commit()
+        db.refresh(admin)
 
     record_audit(
         db,

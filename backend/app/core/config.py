@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     fomm_jwt_expire_minutes: int = 480
     fomm_share_signing_secret: str = "dev-insecure-share-secret-change-in-production"
     fomm_public_url: str = "http://localhost:8000"
+    fomm_setup_token: str | None = None
     fomm_cors_origins: str = "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173"
 
     s3_endpoint_url: str = "http://seaweedfs:8333"
