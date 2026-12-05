@@ -99,13 +99,15 @@ services:
       WG_SERVER_IP: ${WG_SERVER_IP:-10.66.66.1}
       WG_ALLOWED_IPS: ${WG_ALLOWED_IPS:-10.66.66.0/24}
       WG_DNS: ${WG_DNS:-10.66.66.1}
+      WG_API_INTERNAL_IP: ${FOMM_API_INTERNAL_IP:-172.29.42.10}
       WG_CONFIG_DIR: /var/lib/fomm/wireguard
     volumes:
       - wireguard_data:/var/lib/fomm/wireguard
     ports:
       - "${FOMM_BIND_ADDRESS:-127.0.0.1}:${FOMM_HTTP_PORT:-8000}:8000"
     networks:
-      - fomm_internal
+      fomm_internal:
+        ipv4_address: ${FOMM_API_INTERNAL_IP:-172.29.42.10}
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health').read()\""]
       interval: 10s
@@ -161,6 +163,9 @@ services:
     image: lscr.io/linuxserver/wireguard:latest
     profiles: ["vpn"]
     restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
@@ -189,3 +194,6 @@ volumes:
 networks:
   fomm_internal:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${FOMM_DOCKER_SUBNET:-172.29.42.0/24}

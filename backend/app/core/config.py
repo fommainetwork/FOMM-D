@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     wg_server_ip: str = "10.66.66.1"
     wg_allowed_ips: str = "10.66.66.0/24"
     wg_dns: str = "10.66.66.1"
+    wg_api_internal_ip: str = "172.29.42.10"
     wg_config_dir: str = "/var/lib/fomm/wireguard"
 
     @model_validator(mode="after")
