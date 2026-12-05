@@ -36,7 +36,19 @@ function updateViews() {
 async function apiJson(path, init = {}) {
   const headers = { ...(init.headers || {}) };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  const res = await fetch(`${serverUrl.replace(/\/$/, "")}${path}`, { ...init, headers });
+  const url = `${serverUrl.replace(/\/$/, "")}${path}`;
+  if (window.fommDesktop && window.fommDesktop.apiRequest) {
+    const res = await window.fommDesktop.apiRequest({
+      url,
+      method: init.method || "GET",
+      headers,
+      body: init.body,
+    });
+    if (res.status === 204) return null;
+    if (!res.ok) throw new Error(res.data?.error?.message || res.data?.detail || `HTTP ${res.status}`);
+    return res.data;
+  }
+  const res = await fetch(url, { ...init, headers });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error?.message || data?.detail || `HTTP ${res.status}`);
@@ -160,9 +172,23 @@ $("uploadInput").addEventListener("change", async (e) => {
   showError("");
   for (const file of files) {
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      await apiJson("/api/v1/media/upload", { method: "POST", body: fd });
+      if (window.fommDesktop && window.fommDesktop.apiUpload) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const res = await window.fommDesktop.apiUpload({
+          url: `${serverUrl.replace(/\/$/, "")}/api/v1/media/upload`,
+          headers: authHeaders(),
+          filename: file.name,
+          mimeType: file.type || "application/octet-stream",
+          buffer: buf,
+        });
+        if (!res.ok) {
+          throw new Error(res.data?.error?.message || res.data?.detail || `HTTP ${res.status}`);
+        }
+      } else {
+        const fd = new FormData();
+        fd.append("file", file);
+        await apiJson("/api/v1/media/upload", { method: "POST", body: fd });
+      }
     } catch (err) {
       showError(`Upload failed for ${file.name}: ${err.message}`);
     }
@@ -175,6 +201,15 @@ $("btnClosePreview").addEventListener("click", () => $("previewModal").classList
 $("btnDownloadPreview").addEventListener("click", async () => {
   if (!selectedItem) return;
   const base = serverUrl.replace(/\/$/, "");
+  if (window.fommDesktop && window.fommDesktop.apiDownload) {
+    const result = await window.fommDesktop.apiDownload({
+      url: `${base}${selectedItem.download_url}`,
+      headers: authHeaders(),
+      filename: selectedItem.filename,
+    });
+    if (result?.error) showError(`Download failed: ${result.error}`);
+    return;
+  }
   const res = await fetch(`${base}${selectedItem.download_url}`, { headers: authHeaders() });
   const buf = await res.arrayBuffer();
   if (window.fommDesktop) {
