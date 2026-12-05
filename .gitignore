@@ -1,0 +1,39 @@
+# Secrets and local configuration
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+deploy/wireguard/config/
+deploy/seaweedfs/s3.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# Node / Frontend / Clients
+node_modules/
+frontend/dist/
+clients/desktop/node_modules/
+clients/desktop/dist/
+clients/android/.gradle/
+clients/android/build/
+clients/android/app/build/
+clients/android/local.properties
+
+# Offline bundles & backups
+dist/
+backups/
+*.tar.gz
+!examples/**/*.tar.gz
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

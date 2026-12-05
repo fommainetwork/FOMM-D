@@ -1,0 +1,23 @@
+# FOMM-D Caddy Reverse Proxy Configuration
+# For local HTTPS (self-signed internal CA): set CADDY_DOMAIN=localhost
+# For public HTTPS (Let's Encrypt automatic TLS): set CADDY_DOMAIN=media.yourdomain.com
+{$CADDY_DOMAIN:localhost} {
+    encode gzip zstd
+
+    # Security headers
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options SAMEORIGIN
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    # Increase body limit for large media uploads
+    request_body {
+        max_size 2GB
+    }
+
+    reverse_proxy api:8000 {
+        flush_interval -1
+    }
+}

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FOMM-D Media Client</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f7fb; color: #0f172a; }
+    header { background: #fff; border-bottom: 1px solid #e2e8f0; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    header h1 { font-size: 16px; margin: 0; color: #1e293b; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    main { max-width: 1120px; margin: 24px auto; padding: 0 20px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+    input, button, select { font: inherit; font-size: 13px; padding: 8px 12px; border-radius: 10px; border: 1px solid #cbd5e1; }
+    button { background: #2563eb; color: #fff; border: none; cursor: pointer; font-weight: 500; }
+    button.secondary { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+    button.danger { background: #dc2626; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+    .media-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; cursor: pointer; }
+    .media-card img { width: 100%; height: 135px; object-fit: cover; display: block; background: #e2e8f0; }
+    .media-card .placeholder { height: 135px; display: flex; align-items: center; justify-content: center; background: #f1f5f9; color: #64748b; font-size: 12px; font-weight: 600; }
+    .media-card .meta { padding: 10px 12px; }
+    .media-card .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .media-card .sub { font-size: 11px; color: #64748b; margin-top: 3px; }
+    .hidden { display: none !important; }
+    .error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 10px; font-size: 13px; margin-bottom: 12px; }
+    #previewModal { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
+    #previewModal .inner { background: #fff; border-radius: 16px; max-width: 680px; width: 100%; padding: 20px; max-height: 90vh; overflow: auto; }
+    #previewMedia img, #previewMedia video { max-width: 100%; max-height: 380px; border-radius: 10px; display: block; margin: 0 auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>FOMM-D Media Client</h1>
+    <div class="row">
+      <button class="secondary" id="btnSettings">Server Settings</button>
+      <button class="secondary hidden" id="btnLogout">Sign Out</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="errorBox" class="error hidden"></div>
+
+    <!-- Settings Screen -->
+    <section id="settingsView" class="card hidden">
+      <h2 style="margin-top:0;font-size:16px;">Self-Hosted Server Address</h2>
+      <p style="font-size:13px;color:#475569;">Enter the URL of your FOMM-D server (local LAN, VPN, or HTTPS domain). No server secrets are stored in this app.</p>
+      <div class="row">
+        <input id="serverUrlInput" type="url" style="flex:1;min-width:260px;" placeholder="http://192.168.1.50:8000" />
+        <button id="btnSaveServer">Save Server URL</button>
+      </div>
+    </section>
+
+    <!-- Login Screen -->
+    <section id="loginView" class="card" style="max-width:440px;margin:40px auto;">
+      <h2 style="margin-top:0;font-size:18px;">Sign In</h2>
+      <p id="serverLabel" style="font-size:12px;color:#64748b;"></p>
+      <form id="loginForm" style="display:flex;flex-direction:column;gap:10px;">
+        <input id="emailInput" type="email" required placeholder="Email address" />
+        <input id="passwordInput" type="password" required placeholder="Password" />
+        <button type="submit">Sign In</button>
+      </form>
+    </section>
+
+    <!-- Media Library Screen -->
+    <section id="libraryView" class="hidden">
+      <div class="card row" style="justify-content:space-between;">
+        <div class="row" style="flex:1;">
+          <input id="searchInput" type="search" placeholder="Search media by filename or tag..." style="flex:1;min-width:200px;" />
+          <select id="kindFilter">
+            <option value="all">All Types</option>
+            <option value="image">Images</option>
+            <option value="video">Videos</option>
+            <option value="audio">Audio</option>
+            <option value="document">Documents</option>
+          </select>
+          <button class="secondary" id="btnRefresh">Search</button>
+        </div>
+        <div class="row">
+          <input id="uploadInput" type="file" multiple class="hidden" />
+          <button id="btnUpload">Upload Files</button>
+        </div>
+      </div>
+
+      <div id="mediaGrid" class="grid"></div>
+    </section>
+  </main>
+
+  <div id="previewModal" class="hidden">
+    <div class="inner">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+        <strong id="previewTitle"></strong>
+        <button class="secondary" id="btnClosePreview">Close</button>
+      </div>
+      <div id="previewMedia" style="margin-bottom:14px;"></div>
+      <div id="previewInfo" style="font-size:12px;color:#475569;margin-bottom:14px;"></div>
+      <div class="row">
+        <button id="btnDownloadPreview">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
