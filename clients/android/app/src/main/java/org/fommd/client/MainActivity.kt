@@ -90,8 +90,15 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Save") { _, _ ->
                 val url = input.text.toString().trim().trimEnd('/')
                 if (url.isNotEmpty()) {
+                    val changed = url != api.serverUrl
                     api.serverUrl = url
-                    prefs.edit().putString("server_url", url).apply()
+                    val editor = prefs.edit().putString("server_url", url)
+                    if (changed) {
+                        api.accessToken = null
+                        currentItems = emptyList()
+                        editor.remove("access_token")
+                    }
+                    editor.apply()
                     renderCurrentScreen()
                 }
             }
@@ -235,7 +242,8 @@ class MainActivity : AppCompatActivity() {
                 scope.launch {
                     try {
                         val bytes = withContext(Dispatchers.IO) { api.downloadBytes(item) }
-                        val outFile = File(getExternalFilesDir(null), item.filename)
+                        val dir = getExternalFilesDir(null)
+                        val outFile = uniqueOutputFile(dir, item.filename)
                         withContext(Dispatchers.IO) { outFile.writeBytes(bytes) }
                         Toast.makeText(this@MainActivity, "Saved to ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
                     } catch (e: Exception) {
@@ -245,6 +253,21 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun uniqueOutputFile(dir: File?, rawName: String): File {
+        val safeName = File(rawName).name.ifBlank { "download.bin" }
+        var candidate = File(dir, safeName)
+        if (!candidate.exists()) return candidate
+        val dot = safeName.lastIndexOf('.')
+        val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
+        var idx = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$stem ($idx)$ext")
+            idx++
+        }
+        return candidate
     }
 
     private fun queryFilename(uri: Uri): String? {

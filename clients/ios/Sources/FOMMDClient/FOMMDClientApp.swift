@@ -61,7 +61,12 @@ struct ServerSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        api.serverUrl = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let newUrl = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if newUrl != api.serverUrl {
+                            api.accessToken = nil
+                            api.items = []
+                        }
+                        api.serverUrl = newUrl
                         dismiss()
                     }
                 }

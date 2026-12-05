@@ -225,6 +225,10 @@ export default function App() {
     setToken(null);
     setUser(null);
     setSelectedMedia(null);
+    setUploadQueue([]);
+    setMedia([]);
+    setFolders([]);
+    setOverview(null);
   };
 
   const handleCreateFolder = async (e: React.FormEvent) => {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, session } = require("electron");
 const path = require("path");
 const fs = require("fs");
 
@@ -28,6 +28,19 @@ ipcMain.handle("save-file", async (_event, { filename, buffer }) => {
 });
 
 app.whenReady().then(() => {
+  // Desktop app loads local file:// UI; omit browser Origin header on API calls
+  // so servers do not need to weaken CORS to allow "Origin: null".
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ["http://*/*", "https://*/*"] },
+    (details, callback) => {
+      const headers = { ...details.requestHeaders };
+      if (headers.Origin === "null" || headers.origin === "null") {
+        delete headers.Origin;
+        delete headers.origin;
+      }
+      callback({ requestHeaders: headers });
+    }
+  );
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

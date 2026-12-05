@@ -112,6 +112,11 @@ $("btnSettings").addEventListener("click", () => $("settingsView").classList.tog
 $("btnSaveServer").addEventListener("click", () => {
   const val = $("serverUrlInput").value.trim().replace(/\/$/, "");
   if (!val) return;
+  if (val !== serverUrl) {
+    accessToken = "";
+    currentUser = null;
+    localStorage.removeItem("fomm_desktop_token");
+  }
   serverUrl = val;
   localStorage.setItem("fomm_server_url", serverUrl);
   $("settingsView").classList.add("hidden");
