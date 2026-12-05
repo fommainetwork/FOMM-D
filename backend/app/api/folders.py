@@ -67,6 +67,15 @@ def create_folder(
     if not clean_name or clean_name in {".", ".."}:
         raise HTTPException(status_code=400, detail="Invalid folder name.")
 
+    if payload.parent_id is not None:
+        parent = (
+            db.query(Folder)
+            .filter(Folder.id == payload.parent_id, Folder.project_id == payload.project_id)
+            .first()
+        )
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent folder not found in this project.")
+
     existing = (
         db.query(Folder)
         .filter(
