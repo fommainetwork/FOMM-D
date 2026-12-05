@@ -1,0 +1,189 @@
+name: fomm-d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fomm_media}
+      POSTGRES_USER: ${POSTGRES_USER:-fomm_api}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      SALTCORN_DB_NAME: ${SALTCORN_DB_NAME:-saltcorn}
+      SALTCORN_DB_USER: ${SALTCORN_DB_USER:-saltcorn_admin}
+      SALTCORN_DB_PASSWORD: ${SALTCORN_DB_PASSWORD:?SALTCORN_DB_PASSWORD must be set in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres/init-db.sh:/docker-entrypoint-initdb.d/01-init-saltcorn.sh:ro
+    networks:
+      - fomm_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fomm_api} -d ${POSTGRES_DB:-fomm_media}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    # Database is NEVER exposed to host/internet by default.
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat <<EOF > /tmp/s3.json
+        {
+          "identities": [
+            {
+              "name": "fomm_api",
+              "credentials": [
+                {
+                  "accessKey": "${S3_ACCESS_KEY}",
+                  "secretKey": "${S3_SECRET_KEY}"
+                }
+              ],
+              "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+            }
+          ]
+        }
+        EOF
+        exec weed server -dir=/data -ip=seaweedfs -master.port=9333 -volume.port=8080 -filer -filer.port=8888 -s3 -s3.port=8333 -s3.config=/tmp/s3.json -s3.allowEmptyFolder=true
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set in .env}
+    volumes:
+      - seaweedfs_data:/data
+    ports:
+      # S3-compatible API bound safely to loopback by default; never expose master/filer admin UI publicly.
+      - "${S3_BIND_ADDRESS:-127.0.0.1}:${S3_EXTERNAL_PORT:-8333}:8333"
+    networks:
+      - fomm_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fomm-d/api:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fomm_api}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fomm_media}
+      SALTCORN_DB_USER: ${SALTCORN_DB_USER:-saltcorn_admin}
+      FOMM_JWT_SECRET: ${FOMM_JWT_SECRET:?FOMM_JWT_SECRET must be set in .env}
+      FOMM_JWT_EXPIRE_MINUTES: ${FOMM_JWT_EXPIRE_MINUTES:-480}
+      FOMM_SHARE_SIGNING_SECRET: ${FOMM_SHARE_SIGNING_SECRET:?FOMM_SHARE_SIGNING_SECRET must be set in .env}
+      FOMM_PUBLIC_URL: ${FOMM_PUBLIC_URL:-http://localhost:8000}
+      FOMM_CORS_ORIGINS: ${FOMM_CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://seaweedfs:8333}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-fomm-media}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      FOMM_MAX_UPLOAD_BYTES: ${FOMM_MAX_UPLOAD_BYTES:-524288000}
+      FOMM_DEFAULT_USER_QUOTA_BYTES: ${FOMM_DEFAULT_USER_QUOTA_BYTES:-10737418240}
+      FOMM_DEFAULT_PROJECT_QUOTA_BYTES: ${FOMM_DEFAULT_PROJECT_QUOTA_BYTES:-53687091200}
+      FOMM_STORAGE_WARNING_PERCENT: ${FOMM_STORAGE_WARNING_PERCENT:-80}
+      FOMM_RATE_LIMIT_PER_MINUTE: ${FOMM_RATE_LIMIT_PER_MINUTE:-300}
+      FOMM_UPLOAD_RATE_LIMIT_PER_MINUTE: ${FOMM_UPLOAD_RATE_LIMIT_PER_MINUTE:-60}
+      FOMM_ALLOWED_EXTENSIONS: ${FOMM_ALLOWED_EXTENSIONS:-.jpg,.jpeg,.png,.gif,.webp,.svg,.avif,.bmp,.mp4,.webm,.mov,.mkv,.mp3,.wav,.ogg,.flac,.m4a,.pdf,.txt,.json,.csv,.zip}
+      WG_SERVER_ENDPOINT: ${WG_SERVER_ENDPOINT:-vpn.example.com:51820}
+      WG_SUBNET: ${WG_SUBNET:-10.66.66.0/24}
+      WG_SERVER_IP: ${WG_SERVER_IP:-10.66.66.1}
+      WG_ALLOWED_IPS: ${WG_ALLOWED_IPS:-10.66.66.0/24}
+      WG_DNS: ${WG_DNS:-10.66.66.1}
+      WG_CONFIG_DIR: /var/lib/fomm/wireguard
+    volumes:
+      - wireguard_data:/var/lib/fomm/wireguard
+    ports:
+      - "${FOMM_BIND_ADDRESS:-127.0.0.1}:${FOMM_HTTP_PORT:-8000}:8000"
+    networks:
+      - fomm_internal
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health').read()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  saltcorn:
+    image: saltcorn/saltcorn:latest
+    profiles: ["saltcorn"]
+    restart: unless-stopped
+    command: ["serve", "-a"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${SALTCORN_DB_NAME:-saltcorn}
+      PGUSER: ${SALTCORN_DB_USER:-saltcorn_admin}
+      PGPASSWORD: ${SALTCORN_DB_PASSWORD}
+      SALTCORN_SESSION_SECRET: ${SALTCORN_SESSION_SECRET:?SALTCORN_SESSION_SECRET must be set in .env}
+      SALTCORN_FILE_STORE: /var/lib/saltcorn/files
+    volumes:
+      - saltcorn_data:/var/lib/saltcorn
+    ports:
+      # Saltcorn admin interface is bound to loopback by default; never expose directly to internet.
+      - "${SALTCORN_BIND_ADDRESS:-127.0.0.1}:${SALTCORN_PORT:-3000}:3000"
+    networks:
+      - fomm_internal
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      CADDY_DOMAIN: ${CADDY_DOMAIN:-localhost}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - fomm_internal
+
+  wireguard:
+    image: lscr.io/linuxserver/wireguard:latest
+    profiles: ["vpn"]
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: UTC
+    volumes:
+      - wireguard_data:/config/wg_confs
+    ports:
+      - "${WG_SERVER_PORT:-51820}:51820/udp"
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    networks:
+      - fomm_internal
+
+volumes:
+  postgres_data:
+  seaweedfs_data:
+  saltcorn_data:
+  caddy_data:
+  caddy_config:
+  wireguard_data:
+
+networks:
+  fomm_internal:
+    driver: bridge

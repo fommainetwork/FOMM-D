@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FOMM-D External Website Integration Demo</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #0f172a; }
+    .card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem; background: #fff; }
+    input, button { padding: 0.5rem 0.75rem; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 0.9rem; }
+    button { background: #2563eb; color: #fff; border: none; cursor: pointer; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .item { border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.5rem; font-size: 0.8rem; }
+    .item img { width: 100%; height: 110px; object-fit: cover; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>External Website &rarr; FOMM-D Integration</h1>
+  <p>Connects to a FOMM-D server strictly over its documented REST API (no database or S3 credentials).</p>
+
+  <div class="card">
+    <h3>1. Connect</h3>
+    <input id="serverUrl" value="http://localhost:8000" size="28" placeholder="Server URL" />
+    <input id="apiKey" type="password" size="34" placeholder="Scoped API Key (fomm_...)" />
+    <button onclick="loadMedia()">Connect &amp; List</button>
+  </div>
+
+  <div class="card">
+    <h3>2. Upload Media</h3>
+    <input id="fileInput" type="file" />
+    <button onclick="uploadFile()">Upload</button>
+    <div id="status" style="margin-top:0.5rem;color:#334155;font-size:0.85rem;"></div>
+  </div>
+
+  <div class="card">
+    <h3>3. Media Gallery</h3>
+    <div id="gallery" class="grid"></div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const headers = () => ({ "X-API-Key": $("apiKey").value.trim() });
+
+    async function loadMedia() {
+      const base = $("serverUrl").value.replace(/\/$/, "");
+      const res = await fetch(`${base}/api/v1/media`, { headers: headers() });
+      const data = await res.json();
+      if (!res.ok) { $("status").textContent = data?.error?.message || "Failed"; return; }
+      $("status").textContent = `Loaded ${data.total} files.`;
+      $("gallery").innerHTML = data.items.map((m) => `
+        <div class="item">
+          <div><strong>${m.filename}</strong></div>
+          <div>${m.media_kind} &middot; ${m.size_bytes} B</div>
+        </div>
+      `).join("");
+    }
+
+    async function uploadFile() {
+      const base = $("serverUrl").value.replace(/\/$/, "");
+      const file = $("fileInput").files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`${base}/api/v1/media/upload`, { method: "POST", headers: headers(), body: fd });
+      const data = await res.json();
+      $("status").textContent = res.ok ? `Uploaded ${data.filename} (${data.id})` : (data?.error?.message || "Upload error");
+      if (res.ok) loadMedia();
+    }
+  </script>
+</body>
+</html>
