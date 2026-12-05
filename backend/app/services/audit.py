@@ -16,9 +16,9 @@ def record_audit(
     request: Request | None = None,
 ) -> AuditLog:
     ip_address = None
-    if request is not None:
-        forwarded = request.headers.get("x-forwarded-for")
-        ip_address = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
+    if request is not None and request.client is not None:
+        # Rely on connection peer IP (resolved by uvicorn --proxy-headers only for trusted proxies)
+        ip_address = request.client.host
 
     entry = AuditLog(
         actor_user_id=actor_user_id,

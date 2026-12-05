@@ -30,4 +30,4 @@ RUN mkdir -p /var/lib/fomm/wireguard && chmod 700 /var/lib/fomm/wireguard
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"]
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log"]

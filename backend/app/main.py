@@ -51,12 +51,15 @@ async def request_logging_middleware(request: Request, call_next):
     duration_ms = round((time.monotonic() - start) * 1000, 2)
     response.headers["X-Request-ID"] = request_id
     if request.url.path.startswith("/api/"):
+        safe_path = request.url.path
+        if safe_path.startswith("/api/v1/share/"):
+            safe_path = "/api/v1/share/[redacted]"
         logger.info(
             "api_request",
             extra={
                 "request_id": request_id,
                 "method": request.method,
-                "path": request.url.path,
+                "path": safe_path,
                 "status_code": response.status_code,
                 "duration_ms": duration_ms,
             },
