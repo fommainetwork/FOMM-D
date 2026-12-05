@@ -4,10 +4,12 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.api.deps import (
     AuthPrincipal,
@@ -331,15 +333,31 @@ def list_media(
 @router.post("/media/upload", response_model=MediaFileResponse, status_code=status.HTTP_201_CREATED)
 async def upload_media(
     request: Request,
-    file: UploadFile = File(...),
-    project_id: str | None = Form(default=None),
-    folder_id: str | None = Form(default=None),
-    tags: str | None = Form(default=None),
     principal: AuthPrincipal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ):
     require_scope(principal, "media:write")
     settings = get_settings()
+
+    # Reject obviously oversized payloads before parsing multipart form to temporary disk
+    cl_header = request.headers.get("content-length")
+    if cl_header:
+        try:
+            if int(cl_header) > settings.fomm_max_upload_bytes + 2 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"File exceeds maximum allowed upload size of {settings.fomm_max_upload_bytes} bytes.",
+                )
+        except ValueError:
+            pass
+
+    form = await request.form()
+    file = form.get("file")
+    if not isinstance(file, StarletteUploadFile):
+        raise HTTPException(status_code=422, detail="Missing required multipart 'file' field.")
+    project_id = str(form.get("project_id")) if form.get("project_id") else None
+    folder_id = str(form.get("folder_id")) if form.get("folder_id") else None
+    tags = str(form.get("tags")) if form.get("tags") else None
 
     if not project_id:
         accessible = get_accessible_project_ids(db, principal)
@@ -404,18 +422,19 @@ async def upload_media(
 
         storage_key = generate_storage_key(project.id, ext)
         storage = get_storage_service()
-        with open(tmp_path, "rb") as fobj:
-            storage.put_fileobj(storage_key, fobj, content_type)
 
-        # Extract metadata & thumbnails
-        if media_kind == "image":
-            meta = extract_image_metadata_and_thumbnail(tmp_path, ext)
-        elif media_kind == "video":
-            meta = extract_video_metadata_and_thumbnail(tmp_path)
-        elif media_kind == "audio":
-            meta = extract_audio_metadata(tmp_path)
-        else:
-            meta = None
+        def _upload_and_process():
+            with open(tmp_path, "rb") as fobj:
+                storage.put_fileobj(storage_key, fobj, content_type)
+            if media_kind == "image":
+                return extract_image_metadata_and_thumbnail(tmp_path, ext)
+            if media_kind == "video":
+                return extract_video_metadata_and_thumbnail(tmp_path)
+            if media_kind == "audio":
+                return extract_audio_metadata(tmp_path)
+            return None
+
+        meta = await run_in_threadpool(_upload_and_process)
 
         parsed_tags = [t.strip().lower() for t in (tags or "").split(",") if t.strip()][:20]
 
@@ -442,7 +461,7 @@ async def upload_media(
 
         if meta and meta.thumbnail_bytes:
             thumb_key = generate_thumbnail_key(project.id, media.id)
-            storage.put_bytes(thumb_key, meta.thumbnail_bytes, "image/webp")
+            await run_in_threadpool(storage.put_bytes, thumb_key, meta.thumbnail_bytes, "image/webp")
             media.thumbnail_key = thumb_key
 
         db.commit()
@@ -529,20 +548,42 @@ async def upload_multipart_part(
         raise HTTPException(status_code=404, detail="Active multipart upload session not found.")
     if session_obj.owner_id != principal.user.id and not principal.is_admin:
         raise HTTPException(status_code=403, detail="Not permitted to upload parts to this session.")
+    ensure_project_access(db, principal, session_obj.project_id, write=True)
+
+    settings = get_settings()
+    other_parts = [p for p in (session_obj.parts or []) if p.get("PartNumber") != part_number]
+    existing_other_bytes = sum(int(p.get("Size", 0)) for p in other_parts)
+    max_allowed = min(session_obj.total_size_bytes, settings.fomm_max_upload_bytes)
+    cl_header = request.headers.get("content-length")
+    if cl_header:
+        try:
+            if existing_other_bytes + int(cl_header) > max_allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Uploaded parts exceed declared file size or server upload limit.",
+                )
+        except ValueError:
+            pass
 
     body = await request.body()
     if not body:
         raise HTTPException(status_code=400, detail="Part body cannot be empty.")
+    if existing_other_bytes + len(body) > max_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Uploaded parts exceed declared file size or server upload limit.",
+        )
 
     if part_number == 1 and not inspect_magic_bytes(body[:128], session_obj.extension):
         raise HTTPException(status_code=400, detail="File header does not match declared file extension.")
 
     storage = get_storage_service()
-    etag = storage.upload_part(session_obj.storage_key, session_obj.s3_upload_id, part_number, body)
+    etag = await run_in_threadpool(
+        storage.upload_part, session_obj.storage_key, session_obj.s3_upload_id, part_number, body
+    )
 
-    parts = [p for p in (session_obj.parts or []) if p.get("PartNumber") != part_number]
-    parts.append({"PartNumber": part_number, "ETag": etag, "Size": len(body)})
-    session_obj.parts = parts
+    other_parts.append({"PartNumber": part_number, "ETag": etag, "Size": len(body)})
+    session_obj.parts = other_parts
     db.commit()
 
     return MultipartPartResponse(part_number=part_number, etag=etag)
@@ -561,14 +602,31 @@ def complete_multipart_upload(
         raise HTTPException(status_code=404, detail="Active multipart upload session not found.")
     if session_obj.owner_id != principal.user.id and not principal.is_admin:
         raise HTTPException(status_code=403, detail="Not permitted to complete this upload.")
+    project = ensure_project_access(db, principal, session_obj.project_id, write=True)
     if not session_obj.parts:
         raise HTTPException(status_code=400, detail="No parts uploaded yet.")
+
+    settings = get_settings()
+    actual_size = sum(int(p.get("Size", 0)) for p in session_obj.parts)
+    if actual_size != session_obj.total_size_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Upload incomplete: received {actual_size} bytes, "
+                f"expected {session_obj.total_size_bytes} bytes."
+            ),
+        )
+    if actual_size > settings.fomm_max_upload_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds maximum allowed upload size of {settings.fomm_max_upload_bytes} bytes.",
+        )
+    check_storage_quotas(db, principal.user, project, actual_size)
 
     storage = get_storage_service()
     s3_parts = [{"PartNumber": p["PartNumber"], "ETag": p["ETag"]} for p in session_obj.parts]
     storage.complete_multipart_upload(session_obj.storage_key, session_obj.s3_upload_id, s3_parts)
 
-    actual_size = sum(int(p.get("Size", 0)) for p in session_obj.parts) or session_obj.total_size_bytes
     media_kind = classify_media_kind(session_obj.content_type, session_obj.extension)
 
     media = MediaFile(
@@ -615,6 +673,7 @@ def abort_multipart_upload(
         raise HTTPException(status_code=404, detail="Multipart upload session not found.")
     if session_obj.owner_id != principal.user.id and not principal.is_admin:
         raise HTTPException(status_code=403, detail="Not permitted to abort this upload.")
+    ensure_project_access(db, principal, session_obj.project_id, write=True)
 
     if session_obj.status == "in_progress":
         get_storage_service().abort_multipart_upload(session_obj.storage_key, session_obj.s3_upload_id)
